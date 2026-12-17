@@ -1,0 +1,15 @@
+#!/bin/bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd -P)
+file="$HOME/Applications/Контент.app/Contents/Resources/Source.txt"
+if [[ "${1:-}" = "--root" ]]; then
+    exec /usr/bin/python3 -B "$here/tools/content.py" "$@"
+fi
+if [[ -n "${CONTENT_ROOT:-}" ]]; then
+    library="$CONTENT_ROOT"
+elif [[ -f "$file" ]]; then
+    library=$(cat "$file")
+else
+    library="$HOME/Movies/Контент"
+fi
+exec /usr/bin/python3 -B "$here/tools/content.py" --root "$library" "$@"

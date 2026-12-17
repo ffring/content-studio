@@ -1,0 +1,26 @@
+# All private libraries and outputs remain on disk.
+.DS_Store
+__pycache__/
+.venv/
+.env*
+media/
+data/
+Готово/
+Проекты/
+studio/
+production/
+research/
+native/.build/
+native/QA/
+native/Seeds/
+*.app/
+*.mp4
+*.wav
+*.mp3
+*.mov
+*.m4v
+*.zip
+*.pem
+*.key
+*.log
+*.bak
