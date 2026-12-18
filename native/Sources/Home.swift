@@ -39,6 +39,7 @@ struct Home:View {
                         case .library:Gallery()
                         case .stats:StatsPage()
                         case .research:Resources()
+                        case .trends:TrendsPage()
                         }
                     }.id(m.project.id+m.page.rawValue)
                 }
@@ -76,12 +77,12 @@ struct Home:View {
                     if !m.query.isEmpty {Button{m.query=""}label:{Image(systemName:"xmark.circle.fill")}.buttonStyle(.plain)}
                     else {Button("⌘F"){focus=true}.buttonStyle(.plain).foregroundStyle(muted).keyboardShortcut("f").font(.caption)}
                 }.padding(.horizontal,11).frame(minWidth:80,maxWidth:206).frame(height:35).surface(.white,10,edge:line)
-                filters
+                if m.page != .trends {filters}
             }
-            Menu{
+            if m.page != .trends {Menu{
                 Button("Добавить ролики…"){m.pick(false)}
                 Button("Собрать карусель…"){m.pick(true)}
-            } label:{Image(systemName:"square.and.arrow.down").frame(width:34,height:34)}.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().tint(ink).frame(width:35,height:35).surface(.white,10,edge:line).help("Импорт")
+            } label:{Image(systemName:"square.and.arrow.down").frame(width:34,height:34)}.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().tint(ink).frame(width:35,height:35).surface(.white,10,edge:line).help("Импорт")}
             Button{m.panel = .editor(nil)}label:{
                 Label("Идея",systemImage:"plus").font(.system(size:14,weight:.semibold)).foregroundStyle(.white)
                     .padding(.horizontal,15).frame(height:35).background(m.brand,in:RoundedRectangle(cornerRadius:10))

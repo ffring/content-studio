@@ -136,6 +136,40 @@ class TestContent(unittest.TestCase):
         self.run_cli("video", "moon", "broken", self.video, code=2)
         self.assertEqual(path.read_text(), "[oops")
 
+    def test_trends(self):
+        feed = self.project / "trends/feed.json"
+        feed.parent.mkdir(parents=True)
+        feed.write_text(json.dumps({"updatedAt": "2026-12-18T14:20:00", "items": [
+            {"id": "a1", "platform": "youtube", "url": "https://y.example/a1", "titleRu": "Первый",
+             "views": 1000, "ratio": 5, "idea": "Сделать так"},
+            {"id": "b2", "platform": "tiktok", "url": "https://t.example/b2", "title": "Second",
+             "views": 5000, "ratio": 12}, "мусор", {"title": "без id"}]}, ensure_ascii=False))
+        out = self.run_cli("trends", "moon", "--json")
+        self.assertEqual([i["id"] for i in out["items"]], ["b2", "a1"])
+        self.assertEqual({i["status"] for i in out["items"]}, {"new"})
+        marks = self.root / "data/library/moon-trends.json"
+        marks.parent.mkdir(parents=True, exist_ok=True)
+        marks.write_text('{"a1":{"status":"work","at":"2026-12-18"},"b2":{"status":"skip","at":"2026-12-18"}}')
+        work = self.run_cli("trends", "moon", "--status", "work", "--json")
+        self.assertEqual([(i["id"], i["card"]) for i in work["items"]], [("a1", "t-a1")])
+        self.assertEqual(self.run_cli("trends", "moon", "--status", "new", "--json")["total"], 0)
+        run = subprocess.run([sys.executable, "-B", str(TOOL), "--root", str(self.root), "trends", "moon"],
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("a1", run.stdout)
+        feed.write_text("[oops")
+        self.run_cli("trends", "moon", code=2)
+        feed.unlink()
+        self.assertEqual(self.run_cli("trends", "moon", "--json")["total"], 0)
+
+    def test_list_shows_trend_card(self):
+        state = self.root / "data/library/moon.json"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps({"plans": {"t-a1": {"title": "Идея", "status": "plan",
+            "reference": "https://y.example/a1", "trend": "a1"}}, "changes": {}, "deleted": []}))
+        item = self.run_cli("list", "moon")["items"][0]
+        self.assertEqual((item["id"], item["reference"], item["trend"]), ("t-a1", "https://y.example/a1", "a1"))
+
 
 if __name__ == "__main__":
     unittest.main()

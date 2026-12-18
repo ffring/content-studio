@@ -20,6 +20,7 @@ struct Tile:View {
                         }else{Image(systemName:"lightbulb").foregroundStyle(m.brand)}
                         Text(c.category.isEmpty ? c.pipeline:c.category).foregroundStyle(m.brand).font(.system(size:12,weight:.medium))
                         Spacer()
+                        ReferenceLink(c:c)
                         dots
                     }
                 }

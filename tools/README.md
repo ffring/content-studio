@@ -16,6 +16,7 @@ content carousel moon zodiac ./01.jpg ./02.jpg ./03.jpg --title "Три знак
 content attach moon zodiac --source ./дизайн --source ./сценарий.md --reference ./пример.png
 content assets moon --source ./логотип.svg --reference ./палитра.png
 content list moon --status ready --limit 20 --offset 0
+content trends moon --status work --json
 content validate moon
 ```
 
@@ -34,3 +35,4 @@ python3 -B -m unittest discover -s tools -v
 ```
 
 Тесты создают временные библиотеки. Они не используют рабочую доску.
+- `trends <проект> [--status new|work|skip] [--json]` читает ленту `media/<проект>/trends/feed.json` и отметки из приложения (`data/library/<проект>-trends.json`). Без отметки видео считается `new`. Битая лента — код 2 и сообщение; нет ленты — пустой список. Видео в работе — карточка `t-<id>` в «В планах», `list` показывает её с полями `reference` (ссылка на оригинал) и `trend`.

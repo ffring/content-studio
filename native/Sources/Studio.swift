@@ -3,9 +3,9 @@ import AppKit
 import UniformTypeIdentifiers
 
 enum Page: String,CaseIterable {
-    case board="Доска", library="Медиатека", stats="Статистика", research="Материалы"
+    case board="Доска", trends="Тренды", library="Медиатека", stats="Статистика", research="Материалы"
     var icon:String {
-        switch self {case .board:"rectangle.split.3x1";case .library:"square.grid.2x2";case .stats:"chart.bar";case .research:"book"}
+        switch self {case .board:"rectangle.split.3x1";case .trends:"flame";case .library:"square.grid.2x2";case .stats:"chart.bar";case .research:"book"}
     }
 }
 enum Panel:Identifiable {

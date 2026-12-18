@@ -405,14 +405,52 @@ def inventory(root, known, a):
     return {"projects": known, "total": len(rows), "items": rows[a.offset:a.offset + a.limit]}
 
 
+def trends(root, project, status, as_json):
+    """Feed from the trend collector joined with Denis's marks (data/library/<id>-trends.json)."""
+    pid = project["id"]
+    feed = read(safe(root, "media", pid, "trends", "feed.json"), {"items": []})
+    require(isinstance(feed, dict) and isinstance(feed.get("items"), list),
+            "Не удалось прочитать ленту трендов (feed.json)")
+    marks = read(root / f"data/library/{pid}-trends.json", {})
+    require(isinstance(marks, dict), "Не удалось прочитать отметки по трендам")
+    keys = ("id", "platform", "url", "author", "title", "titleRu", "type", "views", "ratio",
+            "publishedAt", "ideaTitle", "idea", "summary", "why")
+    items, seen = [], set()
+    for row in feed["items"]:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or row["id"] in seen:
+            continue
+        seen.add(row["id"])
+        mark = marks.get(row["id"]) if isinstance(marks.get(row["id"]), dict) else {}
+        state = mark.get("status") if mark.get("status") in ("work", "skip") else "new"
+        if status and state != status:
+            continue
+        item = {k: row.get(k) for k in keys}
+        item.update(status=state, at=mark.get("at"), card="t-" + row["id"] if state == "work" else None)
+        items.append(item)
+    items.sort(key=lambda i: (-(i["ratio"] or 0), -(i["views"] or 0)))
+    result = {"project": pid, "updatedAt": feed.get("updatedAt"), "total": len(items), "items": items}
+    if as_json:
+        return result
+    lines = [f"{pid}: {len(items)} шт., лента от {feed.get('updatedAt') or 'нет данных'}"]
+    for i in items:
+        ratio = f" ×{i['ratio']:g}" if i["ratio"] else ""
+        lines.append(f"[{i['status']}] {i['id']} · {i['platform']} · {i['views'] or 0}{ratio} · "
+                     f"{i['titleRu'] or i['title']} · {i['url']}")
+    return "\n".join(lines)
+
+
 def cli(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     groups = parser.add_subparsers(dest="cmd", required=True)
-    for cmd in ("project", "idea", "video", "carousel", "attach", "assets", "list", "validate"):
+    for cmd in ("project", "idea", "video", "carousel", "attach", "assets", "list", "validate", "trends"):
         sub = groups.add_parser(cmd)
         sub.add_argument("--root", type=Path, default=argparse.SUPPRESS)
-        if cmd == "project":
+        if cmd == "trends":
+            sub.add_argument("project")
+            sub.add_argument("--status", choices=("new", "work", "skip"))
+            sub.add_argument("--json", action="store_true")
+        elif cmd == "project":
             sub.add_argument("id")
             sub.add_argument("--name", required=True)
             sub.add_argument("--folder")
@@ -447,6 +485,8 @@ def cli(argv=None):
         pid = component(args.project)
         require(pid.casefold() in known, f"Сначала зарегистрируй проект {pid}")
         known = {pid.casefold(): known[pid.casefold()]}
+    if args.cmd == "trends":
+        return trends(root, next(iter(known.values())), args.status, args.json)
     if args.cmd in ("list", "validate"):
         return inventory(root, list(known.values()), args)
     project = next(iter(known.values()))
@@ -463,5 +503,7 @@ if __name__ == "__main__":
     except (OSError, ValueError, RuntimeError, TypeError) as error:
         print(json.dumps({"error": str(error)}, ensure_ascii=False), file=sys.stderr)
         sys.exit(2)
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    print(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, indent=2))
+    if isinstance(result, str):
+        sys.exit(0)
     sys.exit(1 if result.get("ok") is False else 0)
