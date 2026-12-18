@@ -197,6 +197,11 @@ enum TrendFormat {
         }
         return nil
     }
+    /// «Обновляется · 3 мин»
+    static func updating(since:Date,now:Date=Date())->String {
+        let minutes=max(0,Int(now.timeIntervalSince(since))/60)
+        return "Обновляется · "+(minutes<1 ? "<1 мин":"\(minutes) мин")
+    }
     static func updated(_ d:Date)->String {
         let f=DateFormatter();f.locale=Locale(identifier:"ru_RU");f.dateFormat="d MMMM, HH:mm"
         return "Обновлено "+f.string(from:d)
@@ -208,6 +213,11 @@ func httpsLink(_ s:String)->URL? {
 
 // MARK: - State of the page
 
+enum TrendUpdate:Equatable {
+    case idle
+    case running(since:Date)
+    case failed(String)
+}
 enum TrendSort:String,CaseIterable {
     case norm="Выше нормы",views="Просмотры",fresh="Свежие"
 }
@@ -220,19 +230,104 @@ enum TrendSort:String,CaseIterable {
     @Published var platform=""
     @Published var sort=TrendSort.norm
     @Published var loaded=false
+    @Published var update=TrendUpdate.idle
+    @Published var canUpdate=false
+    @Published var hasSummary=false
+    @Published var showSummary=false
+    @Published var summary=""
     private var stamp=[Double]()
+    private var owned=false
     private(set) var folder=URL(fileURLWithPath:"/")
     private var project=Project.empty
+    var updateScript:URL {folder.appendingPathComponent("update.sh")}
+    var updateLog:URL {folder.appendingPathComponent("update.log")}
+    var updateLast:URL {folder.appendingPathComponent("update-last.md")}
+    var updateLock:URL {folder.appendingPathComponent("update.lock")}
+    var isRunning:Bool {if case .running=update {return true};return false}
     func signature(_ m:Studio)->[Double] {[m.db.trendFeedFile(m.project),m.db.trendDecisionFile(m.project)].map(\.time)}
-    func load(_ m:Studio) {
-        project=m.project;folder=m.db.trendFolder(m.project);stamp=signature(m)
-        problem=nil
-        do {feed=try m.db.trendFeed(m.project)} catch {feed=TrendFeed();problem=error.localizedDescription}
+    /// `quiet`: the collector may be writing feed.json right now. A feed that cannot be read is skipped and retried on the next check.
+    func load(_ m:Studio,quiet:Bool=false) {
+        let sig=signature(m)
+        var next=TrendFeed(),failure:String?
+        do {next=try m.db.trendFeed(m.project)} catch {failure=error.localizedDescription}
+        if quiet && failure != nil && feed.exists {return}
+        if m.project.id != project.id {update = .idle;owned=false;showSummary=false}
+        project=m.project;folder=m.db.trendFolder(m.project);stamp=sig
+        feed=next;problem=failure
         do {decisions=try m.db.trendDecisions(m.project)} catch {decisions=[:];problem=problem ?? error.localizedDescription}
         loaded=true
+        refreshUpdate(m)
     }
     func reloadIfChanged(_ m:Studio) {
-        if m.project.id==project.id && signature(m) != stamp {load(m)}
+        if m.project.id==project.id && signature(m) != stamp {load(m,quiet:isRunning)}
+    }
+
+    // MARK: Update (update.sh in the trends folder)
+
+    /// The pid from update.lock if that process is alive. A lock older than six hours is treated as left over.
+    private func liveLock()->Date? {
+        let lock=updateLock
+        guard let text=try? String(contentsOf:lock,encoding:.utf8),let pid=Int32(text.trimmingCharacters(in:.whitespacesAndNewlines)),pid>0 else {return nil}
+        guard kill(pid,0)==0 || errno==EPERM else {return nil}
+        let since=Date(timeIntervalSince1970:lock.time)
+        return Date().timeIntervalSince(since)<6*3600 ? since:nil
+    }
+    /// Cheap check, called every few seconds: is there a script, is it running (also when it was started elsewhere), is there a summary.
+    func refreshUpdate(_ m:Studio) {
+        let can=fm.isExecutableFile(atPath:updateScript.path)
+        if can != canUpdate {canUpdate=can}
+        let has=updateLast.exists
+        if has != hasSummary {hasSummary=has}
+        guard !owned else {return}
+        if let since=liveLock() {
+            if !isRunning {update = .running(since:since)}
+        } else if case .running(let since)=update {
+            finishUpdate(m,since:since)
+        }
+    }
+    func startUpdate(_ m:Studio) {
+        guard canUpdate,!isRunning else {return}
+        let start=Date(),script=updateScript
+        update = .running(since:start);owned=true;showSummary=false
+        let process=Process()
+        process.executableURL=URL(fileURLWithPath:"/bin/bash")
+        process.arguments=[script.path]
+        process.currentDirectoryURL=folder
+        process.standardInput=FileHandle.nullDevice;process.standardOutput=FileHandle.nullDevice;process.standardError=FileHandle.nullDevice
+        process.terminationHandler={[weak self] p in
+            let code=p.terminationReason == .exit ? p.terminationStatus:128+p.terminationStatus
+            Task{@MainActor in self?.processEnded(m,code:code,since:start)}
+        }
+        // Not on the main thread. The process is not tied to the app: closing the app does not stop it.
+        Task.detached {
+            do {try process.run()} catch {
+                let text=error.localizedDescription
+                await MainActor.run{[weak self] in self?.owned=false;self?.update = .failed("Не запустился: "+text)}
+            }
+        }
+    }
+    private func processEnded(_ m:Studio,code:Int32,since:Date) {
+        owned=false
+        switch code {
+        case 0:finishUpdate(m,since:since)
+        case 3:update = .running(since:since)   // already running elsewhere: follow update.lock
+        default:
+            update = .failed("Код выхода "+String(code));load(m,quiet:true)
+        }
+    }
+    private func finishUpdate(_ m:Studio,since:Date) {
+        update = .idle
+        load(m)
+        guard updateLast.time>=since.timeIntervalSince1970-2,let text=try? String(contentsOf:updateLast,encoding:.utf8),
+              !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {return}
+        summary=text;showSummary=true
+    }
+    func openSummary() {
+        guard let text=try? String(contentsOf:updateLast,encoding:.utf8) else {return}
+        summary=text;showSummary=true
+    }
+    func openLog() {
+        NSWorkspace.shared.open(updateLog.exists ? updateLog:folder)
     }
     func asset(_ path:String)->URL? {
         guard !path.isEmpty,!path.hasPrefix("/"),!path.contains("://"),!path.contains("\0") else {return nil}
@@ -287,10 +382,15 @@ struct TrendRef:Identifiable {let id:String}
 
 struct TrendsPage:View {
     @EnvironmentObject var m:Studio
-    @StateObject private var board=TrendBoard()
+    @StateObject private var board:TrendBoard
     @State private var detail:TrendRef?
+    init(board:TrendBoard?=nil) {_board=StateObject(wrappedValue:board ?? TrendBoard())}
     var body:some View {
         VStack(alignment:.leading,spacing:15) {
+            if board.loaded && (board.problem != nil || board.feed.items.isEmpty) && (board.canUpdate || board.isRunning) {
+                HStack {Spacer(minLength:0);updateControls}
+            }
+            failure
             if let problem=board.problem {
                 ContentUnavailableView {Label("Лента трендов недоступна",systemImage:"exclamationmark.triangle")} description: {Text(problem)} actions: {
                     Button("Повторить"){board.load(m)}
@@ -319,12 +419,15 @@ struct TrendsPage:View {
         .task {
             board.load(m)
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds:4_000_000_000)
-                if !Task.isCancelled {board.reloadIfChanged(m)}
+                try? await Task.sleep(nanoseconds:3_000_000_000)
+                if !Task.isCancelled {board.reloadIfChanged(m);board.refreshUpdate(m)}
             }
         }
         .sheet(item:$detail) {ref in
             TrendDetail(board:board,start:ref.id,close:{detail=nil}).environmentObject(m).preferredColorScheme(.light).tint(m.brand)
+        }
+        .sheet(isPresented:$board.showSummary) {
+            TrendUpdateSummary(text:board.summary,close:{board.showSummary=false}).environmentObject(m).preferredColorScheme(.light).tint(m.brand)
         }
     }
     var empty:some View {
@@ -353,15 +456,51 @@ struct TrendsPage:View {
             }
         }
     }
+    /// «Итог», «Обновлено …» and the update button. Without update.sh in the trends folder only the date remains.
+    var updateControls:some View {
+        HStack(spacing:11) {
+            if board.hasSummary && !board.isRunning {
+                Button{board.openSummary()}label:{
+                    Label("Итог",systemImage:"doc.text").font(.system(size:11.5)).lineLimit(1).fixedSize()
+                }.buttonStyle(.plain).foregroundStyle(muted).help("Итог последнего обновления")
+            }
+            updated
+            if case .running(let since)=board.update {
+                TimelineView(.periodic(from:.now,by:15)) {ctx in
+                    HStack(spacing:7) {
+                        ProgressView().controlSize(.small).scaleEffect(0.75).frame(width:14,height:14)
+                        Text(TrendFormat.updating(since:since,now:ctx.date)).font(.system(size:13,weight:.medium)).lineLimit(1).monospacedDigit()
+                    }.fixedSize().padding(.horizontal,13).frame(height:31).foregroundStyle(muted).surface(paper,10,edge:line)
+                }
+            } else if board.canUpdate {
+                Button{board.startUpdate(m)}label:{
+                    HStack(spacing:6) {Image(systemName:"arrow.clockwise");Text("Обновить").font(.system(size:13,weight:.medium)).lineLimit(1)}
+                        .fixedSize().padding(.horizontal,13).frame(height:31).foregroundStyle(ink).contentShape(Rectangle())
+                }.buttonStyle(.plain).surface(.white,10,edge:line).help("Запустить сбор трендов")
+            }
+        }
+    }
+    @ViewBuilder var failure:some View {
+        if case .failed(let why)=board.update {
+            HStack(spacing:9) {
+                Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(Color(0xd64545))
+                Text("Не обновилось").font(.system(size:13,weight:.semibold))
+                Text(why).font(.system(size:12.5)).foregroundStyle(muted).lineLimit(1)
+                Spacer(minLength:8)
+                Button{board.openLog()}label:{Text("Открыть журнал").font(.system(size:13,weight:.medium)).fixedSize()}.buttonStyle(.plain).foregroundStyle(m.brand)
+            }.padding(.horizontal,13).frame(height:38)
+            .background(Color(0xd64545).opacity(0.09),in:RoundedRectangle(cornerRadius:12,style:.continuous))
+        }
+    }
     func toolbar(compact:Bool)->some View {
         Group {
             if compact {
                 VStack(alignment:.leading,spacing:10) {
-                    HStack(spacing:9) {tabs;Spacer(minLength:8);updated}
+                    HStack(spacing:9) {tabs;Spacer(minLength:8);updateControls}
                     filters
                 }
             } else {
-                HStack(spacing:9) {tabs;filters;Spacer(minLength:8);updated}
+                HStack(spacing:9) {tabs;filters;Spacer(minLength:8);updateControls}
             }
         }
     }
@@ -676,6 +815,53 @@ struct TrendDetail:View {
             VStack(alignment:.leading,spacing:5) {
                 Text(title).font(.system(size:12,weight:.medium)).foregroundStyle(.secondary)
                 Text(text).font(.system(size:14)).lineSpacing(3).fixedSize(horizontal:false,vertical:true)
+            }
+        }
+    }
+}
+
+// MARK: - Update summary
+
+struct TrendUpdateSummary:View {
+    let text:String
+    let close:()->Void
+    @EnvironmentObject var m:Studio
+    var body:some View {
+        VStack(alignment:.leading,spacing:14) {
+            Text("Итог обновления").font(.system(size:20,weight:.bold)).tracking(-0.3)
+            ScrollView {
+                TrendMarkdown(text:text).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).padding(15)
+            }.background(Color.white,in:RoundedRectangle(cornerRadius:12,style:.continuous))
+            HStack {
+                Spacer()
+                Button("Закрыть"){close()}.keyboardShortcut(.cancelAction).opacity(0).frame(width:0,height:0)
+                TrendButton(title:"Закрыть",primary:true,big:true){close()}.frame(width:112)
+            }
+        }
+        .padding(21).frame(width:560,height:460).background(Color(0xf7f7f9))
+        .background(SheetOutsideClick{close()}.allowsHitTesting(false))
+    }
+}
+/// Headings, bullets and inline markdown (bold, links); the rest is plain text.
+struct TrendMarkdown:View {
+    let text:String
+    func inline(_ s:String)->Text {
+        if let a=try? AttributedString(markdown:s) {return Text(a)}
+        return Text(s)
+    }
+    var body:some View {
+        let lines=text.components(separatedBy:"\n").map{$0.trimmingCharacters(in:.whitespaces)}
+        VStack(alignment:.leading,spacing:6) {
+            ForEach(Array(lines.enumerated()),id:\.offset) {_,line in
+                if line.isEmpty {Color.clear.frame(height:3)}
+                else if line.hasPrefix("#") {
+                    inline(String(line.drop{$0=="#" || $0==" "})).font(.system(size:15,weight:.semibold)).fixedSize(horizontal:false,vertical:true)
+                } else if line.hasPrefix("- ") || line.hasPrefix("* ") {
+                    HStack(alignment:.firstTextBaseline,spacing:7) {
+                        Text("•").foregroundStyle(muted)
+                        inline(String(line.dropFirst(2))).fixedSize(horizontal:false,vertical:true)
+                    }.font(.system(size:14))
+                } else {inline(line).font(.system(size:14)).lineSpacing(3).fixedSize(horizontal:false,vertical:true)}
             }
         }
     }
